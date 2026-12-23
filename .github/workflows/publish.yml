@@ -9,25 +9,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # Installs dependencies and runs their code, so it gets no npm token and no
+  # id-token. What it hands on is one finished tarball per package.
+  build:
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
-      id-token: write
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci --ignore-scripts
 
       - name: Build core first
         run: npm run build -w packages/core
@@ -46,33 +48,79 @@ jobs:
       - name: Run tests
         run: npx vitest run
 
-      - name: Publish packages
+      - name: Pack packages
         run: |
-          publish_if_needed() {
-            local workspace=$1
-            local pkg_name=$(node -e "console.log(require('./$workspace/package.json').name)")
-            local pkg_version=$(node -e "console.log(require('./$workspace/package.json').version)")
+          mkdir "$RUNNER_TEMP/packages"
+          npm pack --workspaces --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
 
-            if npm view "${pkg_name}@${pkg_version}" version > /dev/null 2>&1; then
-              echo "⏭️  ${pkg_name}@${pkg_version} already published, skipping"
-            else
-              echo "📦 Publishing ${pkg_name}@${pkg_version}..."
-              npm publish -w "$workspace" --provenance --access public
-            fi
-          }
+      - name: Upload packages
+        uses: actions/upload-artifact@v7
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages/*.tgz
+          if-no-files-found: error
 
-          # Publish core first (others depend on it)
-          publish_if_needed packages/core
+  # Holds the publishing rights, so it has no checkout, installs nothing and runs
+  # nothing from the repo or the packages. npm runs no lifecycle scripts for a
+  # tarball; --ignore-scripts states it.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
 
-          # Publish extensions (auto-discovers all extension packages)
-          for dir in packages/extensions/*/; do
-            publish_if_needed "${dir%/}"
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Download packages
+        uses: actions/download-artifact@v8
+        with:
+          name: packages
+          path: packages
+
+      - name: Publish packages
+        shell: bash
+        run: |
+          # Publish order: core first (everything depends on it), then the
+          # extensions, then SDK, then CLI (depends on SDK).
+          core=() extensions=() sdk=() cli=()
+          for file in ./packages/*.tgz; do
+            name=$(tar -xzOf "$file" package/package.json | jq -er .name)
+            case "$name" in
+              @pulsemcp/air-core) core+=("$file") ;;
+              @pulsemcp/air-sdk) sdk+=("$file") ;;
+              @pulsemcp/air-cli) cli+=("$file") ;;
+              @pulsemcp/air-*) extensions+=("$file") ;;
+              *) echo "::error::Unexpected package name in $file"; exit 1 ;;
+            esac
+          done
+          if [[ ${#core[@]} -ne 1 || ${#sdk[@]} -ne 1 || ${#cli[@]} -ne 1 || ${#extensions[@]} -eq 0 ]]; then
+            echo "::error::Expected one core, one SDK, one CLI and at least one extension package"
+            exit 1
+          fi
+
+          # Look every version up before publishing any. Only a 404 means "not
+          # published yet"; any other answer stops the job.
+          to_publish=()
+          for file in "${core[@]}" "${extensions[@]}" "${sdk[@]}" "${cli[@]}"; do
+            id=$(tar -xzOf "$file" package/package.json | jq -er '"\(.name)@\(.version)"')
+            url="https://registry.npmjs.org/${id%@*}/${id##*@}"
+            status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$url")
+            case "$status" in
+              200) echo "⏭️  $id already published, skipping" ;;
+              404) echo "📦 $id will be published"; to_publish+=("$file") ;;
+              *) echo "::error::npm lookup for $id returned HTTP $status"; exit 1 ;;
+            esac
           done
 
-          # Publish SDK (depends on core)
-          publish_if_needed packages/sdk
-
-          # Publish CLI last (depends on SDK)
-          publish_if_needed packages/cli
+          for file in "${to_publish[@]}"; do
+            npm publish "$file" --provenance --access public --ignore-scripts
+          done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
