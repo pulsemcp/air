@@ -108,10 +108,10 @@ jobs:
           # one must hold exactly the package.json from the commit: that fixes the
           # name, version, dependencies, scripts and publishConfig (npm applies
           # publishConfig, which could send the token to another host). At the top
-          # level it may hold only what "files" lists, a README and a licence: npm
-          # acts on others, such as binding.gyp, which becomes an install script. npm
-          # and tar can read a crafted archive differently, so unpack it, check the
-          # files on disk, and publish a plain archive made from them.
+          # level it may hold only what "files" lists, README.md and LICENSE: npm acts
+          # on some others, such as *.gyp, which becomes an install script. npm and tar
+          # can read a crafted archive differently, so unpack it, check the files on
+          # disk, and publish a plain archive made from them.
           rebuild_tarball() {
             local file=$1 manifest=$2 out=$3 dir allowed entry
             dir=$(mktemp -d) || return 1
@@ -122,7 +122,7 @@ jobs:
             cmp "$dir/package/package.json" "$manifest" || return 1
             allowed=$(jq -er '"package.json", (.files[] | sub("/.*"; ""))' "$manifest") || return 1
             for entry in $(ls -A "$dir/package"); do
-              [[ "$entry" == README* || "$entry" == LICEN[CS]E* ]] ||
+              [[ "$entry" == README.md || "$entry" == LICENSE ]] ||
                 grep -qxF -e "$entry" <<<"$allowed" || { echo "Unexpected $entry"; return 1; }
             done
             (cd "$dir" && find package -type f | LC_ALL=C sort |
