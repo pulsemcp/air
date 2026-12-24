@@ -87,11 +87,32 @@ jobs:
       - name: Publish packages
         shell: bash
         run: |
+          # The build job runs dependency code, so check each tarball before npm
+          # reads it. npm applies a tarball's own publishConfig, which could send
+          # the token to another host, and it must read the same package.json as
+          # this script does.
+          check_tarball() {
+            local file=$1 entries
+            [[ "$file" =~ ^\./packages/[a-z0-9][a-z0-9.-]*\.tgz$ ]] || return 1
+            entries=$(tar -tzf "$file") || return 1
+            ! grep -qvE '^package/' <<<"$entries" || return 1
+            ! grep -qE '//|/\.\.?(/|$)' <<<"$entries" || return 1
+            [[ $(grep -cx 'package/package.json' <<<"$entries") == 1 ]] || return 1
+            tar -xzOf "$file" package/package.json |
+              jq -e '((.publishConfig // {}) | keys) - ["access"] == []' > /dev/null
+          }
+
           # Publish order: core first (everything depends on it), then the
           # extensions, then SDK, then CLI (depends on SDK).
           core=() extensions=() sdk=() cli=()
           for file in ./packages/*.tgz; do
-            name=$(tar -xzOf "$file" package/package.json | jq -er .name)
+            check_tarball "$file" || { echo "::error::Refusing unexpected tarball $file"; exit 1; }
+            manifest=$(tar -xzOf "$file" package/package.json)
+            name=$(jq -er .name <<<"$manifest")
+            if jq -e .private <<<"$manifest" > /dev/null; then
+              echo "⏭️  $name is private, skipping"
+              continue
+            fi
             case "$name" in
               @pulsemcp/air-core) core+=("$file") ;;
               @pulsemcp/air-sdk) sdk+=("$file") ;;
@@ -111,7 +132,7 @@ jobs:
           for file in "${core[@]}" "${extensions[@]}" "${sdk[@]}" "${cli[@]}"; do
             id=$(tar -xzOf "$file" package/package.json | jq -er '"\(.name)@\(.version)"')
             url="https://registry.npmjs.org/${id%@*}/${id##*@}"
-            status=$(curl -sS --retry 3 --max-time 30 -o /dev/null -w '%{http_code}' "$url")
+            status=$(curl -sS --retry 3 --retry-max-time 120 --max-time 30 -o /dev/null -w '%{http_code}' "$url")
             case "$status" in
               200) echo "⏭️  $id already published, skipping" ;;
               404) echo "📦 $id will be published"; to_publish+=("$file") ;;
