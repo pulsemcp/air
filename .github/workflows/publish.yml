@@ -107,17 +107,24 @@ jobs:
           # The build job runs dependency code, so its tarballs are not trusted. Each
           # one must hold exactly the package.json from the commit: that fixes the
           # name, version, dependencies, scripts and publishConfig (npm applies
-          # publishConfig, which could send the token to another host). npm and tar
-          # can read a crafted archive differently, so unpack it, check the files on
-          # disk, and publish a plain archive made from them.
+          # publishConfig, which could send the token to another host). At the top
+          # level it may hold only what "files" lists, a README and a licence: npm
+          # acts on others, such as binding.gyp, which becomes an install script. npm
+          # and tar can read a crafted archive differently, so unpack it, check the
+          # files on disk, and publish a plain archive made from them.
           rebuild_tarball() {
-            local file=$1 manifest=$2 out=$3 dir
+            local file=$1 manifest=$2 out=$3 dir allowed entry
             dir=$(mktemp -d) || return 1
             tar -xzf "$file" -C "$dir" --no-same-owner || return 1
             [[ $(ls -A "$dir") == package ]] || return 1
             [[ -z $(find "$dir" ! -type f ! -type d) ]] || return 1
             [[ -z $(cd "$dir" && find package -name '*[!A-Za-z0-9._@+-]*') ]] || return 1
             cmp "$dir/package/package.json" "$manifest" || return 1
+            allowed=$(jq -er '"package.json", (.files[] | sub("/.*"; ""))' "$manifest") || return 1
+            for entry in $(ls -A "$dir/package"); do
+              [[ "$entry" == README* || "$entry" == LICEN[CS]E* ]] ||
+                grep -qxF -e "$entry" <<<"$allowed" || { echo "Unexpected $entry"; return 1; }
+            done
             (cd "$dir" && find package -type f | LC_ALL=C sort |
               tar --format=ustar --hard-dereference --owner=0 --group=0 --numeric-owner \
                 --mode='u=rwX,go=rX' --mtime='1985-10-26T08:15:00Z' -czf "$out" -T -) || return 1
@@ -157,7 +164,7 @@ jobs:
             esac
           done
           [[ $(find packages -mindepth 1 | wc -l) -eq ${#manifests[@]} ]] ||
-            fail "The build job produced files that match no package in this commit"
+            fail "The build job produced files for something other than core, sdk, cli or an extension"
 
           for file in "${to_publish[@]}"; do
             npm publish "$file" --provenance --access public --ignore-scripts
