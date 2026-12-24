@@ -62,7 +62,7 @@ jobs:
 
   # Holds the publishing rights, so it has no checkout, installs nothing and runs
   # nothing from the repo or the packages. npm runs no lifecycle scripts for a
-  # tarball; --ignore-scripts states it.
+  # tarball (it does for a directory, even with --ignore-scripts).
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -87,29 +87,36 @@ jobs:
       - name: Publish packages
         shell: bash
         run: |
-          # The build job runs dependency code, so check each tarball before npm
-          # reads it. npm applies a tarball's own publishConfig, which could send
-          # the token to another host, and it must read the same package.json as
-          # this script does.
-          check_tarball() {
-            local file=$1 entries
+          # The build job runs dependency code, so its tarballs are not trusted.
+          # npm applies a package's own publishConfig, which could send the token to
+          # another host, and npm and tar can read a crafted archive differently.
+          # So unpack each one, check the files on disk, and publish a plain archive
+          # made from them.
+          rebuild_tarball() {
+            local file=$1 out=$2 dir
             [[ "$file" =~ ^\./packages/[a-z0-9][a-z0-9.-]*\.tgz$ ]] || return 1
-            entries=$(tar -tzf "$file") || return 1
-            ! grep -qvE '^package/' <<<"$entries" || return 1
-            ! grep -qE '//|/\.\.?(/|$)' <<<"$entries" || return 1
-            [[ $(grep -cx 'package/package.json' <<<"$entries") == 1 ]] || return 1
-            tar -xzOf "$file" package/package.json |
-              jq -e '((.publishConfig // {}) | keys) - ["access"] == []' > /dev/null
+            dir=$(mktemp -d) || return 1
+            tar -xzf "$file" -C "$dir" --no-same-owner || return 1
+            [[ $(ls -A "$dir") == package && -f "$dir/package/package.json" ]] || return 1
+            [[ -z $(find "$dir" ! -type f ! -type d) ]] || return 1
+            [[ -z $(cd "$dir" && find package -name '*[!A-Za-z0-9._@+-]*') ]] || return 1
+            jq -se 'length == 1 and (.[0] | type == "object" and ((.publishConfig // {}) | keys) - ["access"] == [])' \
+              "$dir/package/package.json" > /dev/null || return 1
+            (cd "$dir" && find package -type f | LC_ALL=C sort |
+              tar --format=ustar --owner=0 --group=0 --numeric-owner --mode='u=rwX,go=rX' \
+                --mtime='1985-10-26T08:15:00Z' -czf "$out" -T -) || return 1
           }
+          rebuilt=$(mktemp -d)
 
           # Publish order: core first (everything depends on it), then the
           # extensions, then SDK, then CLI (depends on SDK).
           core=() extensions=() sdk=() cli=()
-          for file in ./packages/*.tgz; do
-            check_tarball "$file" || { echo "::error::Refusing unexpected tarball $file"; exit 1; }
+          for packed in ./packages/*.tgz; do
+            file="$rebuilt/${packed##*/}"
+            rebuild_tarball "$packed" "$file" || { echo "::error::Refusing unexpected tarball $packed"; exit 1; }
             manifest=$(tar -xzOf "$file" package/package.json)
             name=$(jq -er .name <<<"$manifest")
-            if jq -e .private <<<"$manifest" > /dev/null; then
+            if jq -e '.private == true' <<<"$manifest" > /dev/null; then
               echo "⏭️  $name is private, skipping"
               continue
             fi
