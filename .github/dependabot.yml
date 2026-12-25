@@ -14,6 +14,23 @@ updates:
     cooldown:
       default-days: 7
       semver-major-days: 14
+    # These majors need a newer Node than 18, which every published package here
+    # supports and CI tests. Remove all of them when Node 18 support ends.
+    #
+    # This also applies to security updates of these packages. Alerts are not
+    # affected, so if an alert's only fix is in an ignored version, no PR appears:
+    # the open alert is the only sign, and it needs a person.
+    # Dependabot can still propose an ignored version when it raises one of these
+    # to fix a package nested inside it. Don't merge those.
+    ignore:
+      - dependency-name: "chalk"
+        versions: [">=6"] # needs Node 22
+      - dependency-name: "commander"
+        versions: [">=14"] # 14 needs Node 20, 15 needs Node 22.12
+      - dependency-name: "vite"
+        versions: [">=7"] # needs Node 20.19
+      - dependency-name: "vitest"
+        versions: [">=5"] # needs Node 22.12
     groups:
       npm-security:
         applies-to: security-updates
