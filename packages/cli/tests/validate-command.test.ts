@@ -96,5 +96,5 @@ describe("validate command", () => {
       const result = tryRun(`validate ${file}`);
       expect(result.exitCode, `${file} should be valid`).toBe(0);
     }
-  });
+  }, 120000); // spawns the CLI once per file
 });

@@ -108,7 +108,7 @@ describe("air validate", () => {
       const result = tryRun(`validate ${file}`);
       expect(result.exitCode, `${file} should be valid`).toBe(0);
     }
-  });
+  }, 120000); // spawns the CLI once per file
 
   it("validates all e2e fixture files", () => {
     const fixtures = [
@@ -125,7 +125,7 @@ describe("air validate", () => {
       const result = tryRun(`validate ${resolve(FIXTURES, file)}`);
       expect(result.exitCode, `fixture ${file} should be valid`).toBe(0);
     }
-  });
+  }, 120000); // spawns the CLI once per file
 });
 
 // ---------------------------------------------------------------------------

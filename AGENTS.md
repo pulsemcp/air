@@ -22,7 +22,7 @@ air/
 │       └── provider-github/          # @pulsemcp/air-provider-github — github:// URI resolution
 ├── package.json                      # npm workspaces root
 ├── tsconfig.base.json                # Shared TypeScript config
-└── vitest.workspace.ts               # Workspace-level test runner
+└── vitest.config.mts                 # Workspace-level test runner (one project per package)
 ```
 
 ## Domain Context
@@ -105,3 +105,7 @@ This holds for bare installs, explicit-spec installs, and `--no-save` alike. Bef
 `runUpdate()` (`packages/sdk/src/run-update.ts`) performs a version bump only when handed `assumeYes` or a `confirm` callback that answers yes. Given neither it returns `decision: "non-interactive"` and installs nothing. The CLI supplies `confirm` only when `isInteractiveTTY()`, so a pipeline cannot be surprise-bumped by an unattended `npm install -g` — the property holds by construction, not by a check somewhere remembering to fire. Anything adding a new caller of `runUpdate` inherits that default; do not "fix" it by defaulting `assumeYes` to true.
 
 The cache refresh is the other half and is deliberately *not* gated. It changes no versions, with one named exception: the pre-existing provider auto-heal (`preflightUpgradeProviders` in `update.ts`) runs `npm install <provider>@latest` under `<airJsonDir>` when an installed known provider is below `PROVIDER_MIN_VERSIONS`, because a provider too old to expose `refreshCache()` cannot refresh anything and Node's module cache means the repair must precede the load. It is reported in the output and disabled by `--no-auto-heal`; say "the version check never installs without consent" rather than an unqualified "nothing installs", which that exception makes false. It is also deliberately non-fatal — a provider too old or broken to load is exactly the state the version check repairs, so a refresh failure is recorded in `cacheRefreshError` and the run carries on. The CLI exits 1 only when nothing repaired it.
+
+### Node 18 decides which majors this repo can take
+
+Every published package declares `engines.node >=18` and `test (18)` is a required check, so a runtime dependency major that drops Node 18 (`commander` 14+, `chalk` 6+) is a breaking change for consumers even when CI is green. Vitest 4 no longer lists Node 18 as supported either, but it runs there as long as its config loads as ESM. That is why the root and `tests/e2e` configs are `.mts` (neither directory is `"type": "module"`) and why `vite` is held at 6, the last major that supports Node 18. Vitest 4 also fails a synchronous test that overruns its timeout, which Vitest 2 let pass, so tests that spawn the CLI need a realistic limit.
