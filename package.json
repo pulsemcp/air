@@ -14,7 +14,7 @@
     "lint": "npm run lint --workspaces"
   },
   "devDependencies": {
-    "vite": "^6.4.6",
+    "vite": "^8.4.6",
     "vitest": "^4.1.12"
   }
 }
