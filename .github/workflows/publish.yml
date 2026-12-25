@@ -9,25 +9,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # Installs dependencies and runs their code, so it gets no npm token and no
+  # id-token. What it hands on is one finished tarball per package.
+  build:
     runs-on: ubuntu-latest
 
     permissions:
       contents: read
-      id-token: write
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
-          registry-url: https://registry.npmjs.org
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci --ignore-scripts
 
       - name: Build core first
         run: npm run build -w packages/core
@@ -46,33 +48,126 @@ jobs:
       - name: Run tests
         run: npx vitest run
 
-      - name: Publish packages
+      - name: Pack packages
         run: |
-          publish_if_needed() {
-            local workspace=$1
-            local pkg_name=$(node -e "console.log(require('./$workspace/package.json').name)")
-            local pkg_version=$(node -e "console.log(require('./$workspace/package.json').version)")
+          mkdir "$RUNNER_TEMP/packages"
+          npm pack --workspaces --ignore-scripts --pack-destination "$RUNNER_TEMP/packages"
 
-            if npm view "${pkg_name}@${pkg_version}" version > /dev/null 2>&1; then
-              echo "⏭️  ${pkg_name}@${pkg_version} already published, skipping"
-            else
-              echo "📦 Publishing ${pkg_name}@${pkg_version}..."
-              npm publish -w "$workspace" --provenance --access public
-            fi
-          }
+      - name: Upload packages
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: packages
+          path: ${{ runner.temp }}/packages/*.tgz
+          if-no-files-found: error
 
-          # Publish core first (others depend on it)
-          publish_if_needed packages/core
+  # Holds the publishing rights, so it has no checkout, installs nothing and runs
+  # nothing from the repo or the packages. npm runs no lifecycle scripts for a
+  # tarball (it does for a directory, even with --ignore-scripts).
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
 
-          # Publish extensions (auto-discovers all extension packages)
-          for dir in packages/extensions/*/; do
-            publish_if_needed "${dir%/}"
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+
+      - name: Download packages
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: packages
+          path: packages
+
+      # What may be released is decided by the merged commit, not by the build job.
+      - name: Read package manifests from the commit
+        shell: bash
+        run: |
+          mkdir "$RUNNER_TEMP/manifests"
+          tree=$(gh api "repos/$GITHUB_REPOSITORY/git/trees/$GITHUB_SHA?recursive=1")
+          jq -e '.truncated == false' <<<"$tree" > /dev/null
+          paths=$(jq -r '.tree[].path
+            | select(test("^packages/(core|sdk|cli|extensions/[^/]+)/package\\.json$"))' <<<"$tree")
+          for path in $paths; do
+            gh api -H "Accept: application/vnd.github.raw" \
+              "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_SHA" \
+              > "$RUNNER_TEMP/manifests/${path//\//-}"
           done
+        env:
+          GH_TOKEN: ${{ github.token }}
 
-          # Publish SDK (depends on core)
-          publish_if_needed packages/sdk
+      - name: Publish packages
+        shell: bash
+        run: |
+          # The build job runs dependency code, so its tarballs are not trusted. Each
+          # one must hold exactly the package.json from the commit: that fixes the
+          # name, version, dependencies, scripts and publishConfig (npm applies
+          # publishConfig, which could send the token to another host). At the top
+          # level it may hold only what "files" lists, README.md and LICENSE: npm acts
+          # on some others, such as *.gyp, which becomes an install script. npm and tar
+          # can read a crafted archive differently, so unpack it, check the files on
+          # disk, and publish a plain archive made from them.
+          rebuild_tarball() {
+            local file=$1 manifest=$2 out=$3 dir allowed entry
+            dir=$(mktemp -d) || return 1
+            tar -xzf "$file" -C "$dir" --no-same-owner || return 1
+            [[ $(ls -A "$dir") == package ]] || return 1
+            [[ -z $(find "$dir" ! -type f ! -type d) ]] || return 1
+            [[ -z $(cd "$dir" && find package -name '*[!A-Za-z0-9._@+-]*') ]] || return 1
+            cmp "$dir/package/package.json" "$manifest" || return 1
+            allowed=$(jq -er '"package.json", (.files[] | sub("/.*"; ""))' "$manifest") || return 1
+            for entry in $(ls -A "$dir/package"); do
+              [[ "$entry" == README.md || "$entry" == LICENSE ]] ||
+                grep -qxF -e "$entry" <<<"$allowed" || { echo "Unexpected $entry"; return 1; }
+            done
+            (cd "$dir" && find package -type f | LC_ALL=C sort |
+              tar --format=ustar --hard-dereference --owner=0 --group=0 --numeric-owner \
+                --mode='u=rwX,go=rX' --mtime='1985-10-26T08:15:00Z' -czf "$out" -T -) || return 1
+          }
+          fail() { echo "::error::$1"; exit 1; }
+          rebuilt=$(mktemp -d)
 
-          # Publish CLI last (depends on SDK)
-          publish_if_needed packages/cli
+          # Publish order: core first (everything depends on it), then the
+          # extensions, then SDK, then CLI (depends on SDK).
+          cd "$RUNNER_TEMP/manifests"
+          manifests=(packages-core-package.json packages-extensions-*-package.json
+            packages-sdk-package.json packages-cli-package.json)
+          cd "$GITHUB_WORKSPACE"
+
+          # Check every tarball and look every version up before publishing any. Only a
+          # 404 means "not published yet"; any other answer stops the job.
+          to_publish=()
+          for manifest in "${manifests[@]}"; do
+            manifest="$RUNNER_TEMP/manifests/$manifest"
+            name=$(jq -er .name "$manifest")
+            version=$(jq -er .version "$manifest")
+            slug=${name#@}
+            tarball="${slug/\//-}-$version.tgz"
+            [[ -f "packages/$tarball" ]] || fail "The build job has no $tarball for $name@$version"
+            rebuild_tarball "packages/$tarball" "$manifest" "$rebuilt/$tarball" ||
+              fail "$tarball does not match $name@$version in this commit"
+            if jq -e '.private == true' "$manifest" > /dev/null; then
+              echo "⏭️  $name is private, skipping"
+              continue
+            fi
+            status=$(curl -sS --retry 3 --retry-max-time 120 --max-time 30 -o /dev/null \
+              -w '%{http_code}' "https://registry.npmjs.org/$name/$version")
+            case "$status" in
+              200) echo "⏭️  $name@$version already published, skipping" ;;
+              404) echo "📦 $name@$version will be published"; to_publish+=("$rebuilt/$tarball") ;;
+              *) fail "npm lookup for $name@$version returned HTTP $status" ;;
+            esac
+          done
+          [[ $(find packages -mindepth 1 | wc -l) -eq ${#manifests[@]} ]] ||
+            fail "The build job produced files for something other than core, sdk, cli or an extension"
+
+          for file in "${to_publish[@]}"; do
+            npm publish "$file" --provenance --access public --ignore-scripts
+          done
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
