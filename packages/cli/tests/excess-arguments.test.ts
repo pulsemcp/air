@@ -13,7 +13,12 @@ const run = (args: string[]) => {
   const result = spawnSync(process.execPath, [TSX, CLI, ...args], {
     encoding: "utf-8",
     cwd: dir,
-    env: { ...process.env, HOME: dir, AIR_CONFIG: join(dir, "air.json") },
+    env: {
+      ...process.env,
+      HOME: dir,
+      AIR_HOME: join(dir, ".air"),
+      AIR_CONFIG: join(dir, "air.json"),
+    },
   });
   return { stdout: result.stdout, stderr: result.stderr, exitCode: result.status };
 };
@@ -22,8 +27,9 @@ beforeAll(() => {
   dir = mkdtempSync(join(tmpdir(), "air-excess-args-test-"));
   writeFileSync(join(dir, "air.json"), JSON.stringify({ name: "test" }));
   // `init` creates files on its first run only, so do that run up front.
-  run(["init", "--path", "initialized/air.json"]);
-});
+  const init = run(["init", "--path", "initialized/air.json"]);
+  expect(init.exitCode, init.stderr).toBe(0);
+}, 30_000);
 
 afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
@@ -49,7 +55,7 @@ const invocations: Record<string, { args: string[]; exitCode: number }> = {
 
 describe("excess command arguments", () => {
   it("covers every command", () => {
-    const listed = [...run(["--help"]).stdout.matchAll(/^ {2}([a-z]+) .*$/gm)]
+    const listed = [...run(["--help"]).stdout.matchAll(/^ {2}([a-z][\w-]*) .*$/gm)]
       .map((match) => match[1])
       .filter((name) => name !== "help");
     expect(listed.sort()).toEqual(Object.keys(invocations).sort());
