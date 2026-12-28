@@ -33,7 +33,7 @@
     "smol-toml": "^1.9.0"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
     "vitest": "^4.1.12"
   },

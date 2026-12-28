@@ -33,7 +33,7 @@
     "proper-lockfile": "^4.1.2"
   },
   "devDependencies": {
-    "@types/node": "^22.10.0",
+    "@types/node": "^26.6.12",
     "@types/proper-lockfile": "^4.1.4",
     "typescript": "^7.1.2",
     "vitest": "^4.1.12"
