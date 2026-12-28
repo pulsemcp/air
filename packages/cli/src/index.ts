@@ -35,4 +35,12 @@ program.addCommand(exportCommand());
 program.addCommand(resolveCommand());
 program.addCommand(cleanCommand());
 
+// Commander 13 rejects operands a command did not declare. `air start` needs
+// them for everything after `--`, and `air prepare` for the values of flags
+// contributed by extensions; both read them from process.argv. The other
+// commands have always ignored extras, so scripts may rely on that.
+for (const command of program.commands) {
+  command.allowExcessArguments(true);
+}
+
 program.parseAsync();
