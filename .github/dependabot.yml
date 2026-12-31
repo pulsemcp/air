@@ -15,7 +15,7 @@ updates:
       default-days: 7
       semver-major-days: 14
     # Except for @types/node, these majors need a newer Node than 18, which every
-    # published package here supports and CI tests. Remove those entries when
+    # published package here supports and CI tests. Revisit those entries when
     # Node 18 support ends; @types/node has its own rule below.
     #
     # This also applies to security updates of these packages. Alerts are not
