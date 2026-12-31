@@ -14,8 +14,9 @@ updates:
     cooldown:
       default-days: 7
       semver-major-days: 14
-    # These majors need a newer Node than 18, which every published package here
-    # supports and CI tests. Remove all of them when Node 18 support ends.
+    # Except for @types/node, these majors need a newer Node than 18, which every
+    # published package here supports and CI tests. Remove those entries when
+    # Node 18 support ends; @types/node has its own rule below.
     #
     # This also applies to security updates of these packages. Alerts are not
     # affected, so if an alert's only fix is in an ignored version, no PR appears:
@@ -31,6 +32,11 @@ updates:
         versions: [">=7"] # needs Node 20.19
       - dependency-name: "vitest"
         versions: [">=5"] # needs Node 22.12
+      # Its major is the Node major it describes. Types newer than the newest Node
+      # in ci.yml's test matrix (22) would let code use APIs that no tested version
+      # has. Raise this when a newer Node joins that matrix, not when 18 leaves it.
+      - dependency-name: "@types/node"
+        versions: [">=23"]
     groups:
       npm-security:
         applies-to: security-updates
